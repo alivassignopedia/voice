@@ -218,12 +218,12 @@ function draw() {
   ctx.textAlign = 'center';
   if (running && calibrate > 0 && analyser) {
     const msg = calibrate > 4 ? 'Stay quiet...'
-      : calibrate > 2 ? 'Say AAAAHHHH and keep going'
-      : 'Now say BABY BABY BABY';
+      : calibrate > 2 ? 'Say didi and keep going'
+      : 'Now say modi';
     text(msg, 400, 120, 22);
-    if (tooSimilar) text('Sounds too alike. Try again: long aaah, then baby.', 400, 150, 14);
+    if (tooSimilar) text('Sounds too alike. Try again: long aaah, then modi.', 400, 150, 14);
   } else if (templates.slide) {
-    const heard = last === 'slide' ? 'BABY (down)' : last === 'jump' ? 'AAAH (up)' : '-';
+    const heard = last === 'slide' ? 'modi (down)' : last === 'jump' ? 'didi (up)' : '-';
     text('Last heard: ' + heard, 400, 25, 14);
   }
   if (over) text('Crashed! Press Start to retry', 400, 120, 24);
