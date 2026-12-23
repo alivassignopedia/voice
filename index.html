@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Runner</title>
+<style>
+  body{margin:0;background:#1d2440;color:#fff;font-family:Verdana,sans-serif;text-align:center;padding:12px}
+  canvas{width:100%;max-width:800px;background:#9fd8f5;border-radius:10px}
+  button{font-size:18px;padding:10px 24px;border:0;border-radius:8px;background:#ffcf3f;cursor:pointer}
+  #meter{position:relative;max-width:800px;height:18px;margin:10px auto;background:#3a4266}
+  #level{height:100%;width:0;background:#4ee08a}
+  #mark{position:absolute;top:0;width:3px;height:100%;background:#ff5a5a}
+  input{vertical-align:middle;width:200px}
+</style>
+</head>
+<body>
+<h2>Voice Runner</h2>
+<p>Shout = jump (orange blocks). Soft, long hum = slide (purple bars).</p>
+<canvas id="c" width="800" height="300"></canvas>
+<div id="meter"><div id="level"></div><div id="mark"></div></div>
+<p>Jump loudness (red line): <input id="loud" type="range" min="4" max="40" value="12"></p>
+<button id="start">Start with microphone</button>
+
+<script>
+const ctx = document.getElementById('c').getContext('2d');
+const $ = id => document.getElementById(id);
+const GROUND = 250, PX = 90, GRAVITY = 1800;
+
+let analyser, data, noise = 1, level = 0;
+let running = false, over = false, calibrate = 0, samples = [];
+let y = 0, vy = 0, slideTime = 0, obstacles = [], score = 0, best = 0, speed = 200;
+let soundStart = 0, peak = 0, decided = null, silentFor = 0;
+
+$('start').onclick = async () => {
+  $('start').blur();
+  if (!analyser) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation:false, noiseSuppression:false, autoGainControl:false }
+      });
+      const audio = new AudioContext();
+      await audio.resume();
+      analyser = audio.createAnalyser();
+      analyser.fftSize = 1024;
+      data = new Float32Array(analyser.fftSize);
+      audio.createMediaStreamSource(stream).connect(analyser);
+    } catch (e) {
+      alert('Microphone not available. Allow mic access, or play with the Up and Down arrow keys.');
+    }
+  }
+  reset();
+};
+
+function reset() {
+  obstacles = []; score = 0; speed = 200; y = vy = slideTime = 0;
+  soundStart = 0; decided = null; over = false; running = true;
+  calibrate = 1.5; samples = [];
+}
+
+function jump(power) {            // power: 0 to 1
+  if (y > 0) return;
+  slideTime = 0;
+  vy = Math.sqrt(2 * GRAVITY * (80 + 80 * power));
+}
+
+function readVoice(dt, now) {
+  if (!analyser) return;
+  analyser.getFloatTimeDomainData(data);
+  level = Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 100;
+
+  const loud = +$('loud').value;
+  $('level').style.width = Math.min(100, level * 2) + '%';
+  $('mark').style.left = loud * 2 + '%';
+
+  if (calibrate > 0) { samples.push(level); return; }
+
+  const quiet = Math.min(loud * 0.6, Math.max(1.5, noise * 2.5));
+  if (level > quiet) {
+    silentFor = 0;
+    if (!soundStart) { soundStart = now; peak = 0; decided = null; }
+    peak = Math.max(peak, level);
+
+    if (decided !== 'jump' && peak >= loud && now - soundStart > 80) {
+      decided = 'jump';
+      jump(Math.min(1, (peak - loud) / loud));
+    } else if (!decided && now - soundStart > 180) {
+      decided = 'slide';          // stayed soft, so it's a slide
+    }
+    if (decided === 'slide') slideTime = 0.25;
+  } else {
+    silentFor += dt;
+    if (silentFor > 0.1) soundStart = 0;
+  }
+}
+
+function spawn() {
+  const last = obstacles[obstacles.length - 1];
+  if (last && last.x > 800 - last.gap) return;
+  const slide = Math.random() < 0.5;
+  obstacles.push({
+    x: 820, slide,
+    w: slide ? 40 + Math.random() * 110 : 25,
+    h: slide ? 0 : 30 + Math.random() * 70,
+    gap: 380 + Math.random() * 140
+  });
+}
+
+function update(dt, now) {
+  readVoice(dt, now);
+  if (!running) return;
+
+  if (calibrate > 0) {
+    calibrate -= dt;
+    if (calibrate <= 0 && samples.length)
+      noise = samples.reduce((a, b) => a + b) / samples.length;
+    return;
+  }
+
+  vy -= GRAVITY * dt;
+  y = Math.max(0, y + vy * dt);
+  if (y === 0) vy = 0;
+  slideTime -= dt;
+  speed += 3 * dt;
+  score += dt * 10;
+  spawn();
+
+  const sliding = slideTime > 0 && y === 0;
+  const pw = sliding ? 50 : 30, ph = sliding ? 22 : 50;
+  const top = GROUND - y - ph, bottom = GROUND - y;
+
+  for (const o of obstacles) {
+    o.x -= speed * dt;
+    const oTop = o.slide ? 0 : GROUND - o.h;
+    const oBottom = o.slide ? GROUND - 30 : GROUND;
+    if (PX < o.x + o.w && PX + pw > o.x && top < oBottom && bottom > oTop) {
+      running = false; over = true;
+      best = Math.max(best, Math.floor(score));
+    }
+  }
+  obstacles = obstacles.filter(o => o.x + o.w > 0);
+}
+
+function text(t, x, y, size) {
+  ctx.fillStyle = '#1d2440';
+  ctx.font = `bold ${size}px Verdana`;
+  ctx.fillText(t, x, y);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, 800, 300);
+  ctx.fillStyle = '#4a8f4f';
+  ctx.fillRect(0, GROUND, 800, 50);
+
+  for (const o of obstacles) {
+    ctx.fillStyle = o.slide ? '#7b4bb7' : '#e8702a';
+    if (o.slide) ctx.fillRect(o.x, 0, o.w, GROUND - 30);
+    else ctx.fillRect(o.x, GROUND - o.h, o.w, o.h);
+  }
+
+  const sliding = slideTime > 0 && y === 0;
+  const w = sliding ? 50 : 30, h = sliding ? 22 : 50;
+  ctx.fillStyle = '#d62f4b';
+  ctx.fillRect(PX, GROUND - y - h, w, h);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(PX + w - 10, GROUND - y - h + 6, 6, 6);
+
+  ctx.textAlign = 'left';
+  text(`Score ${Math.floor(score)}   Best ${best}`, 12, 280, 16);
+  ctx.textAlign = 'center';
+  if (running && calibrate > 0) text('Stay quiet... checking room noise', 400, 120, 22);
+  if (over) text('Crashed! Press the button to retry', 400, 120, 24);
+}
+
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp') { e.preventDefault(); if (running) jump(0.6); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); slideTime = 0.5; }
+});
+
+let previous = performance.now();
+function loop(now) {
+  const dt = Math.min((now - previous) / 1000, 0.03);
+  previous = now;
+  update(dt, now);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
