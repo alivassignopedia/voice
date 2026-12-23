@@ -14,7 +14,7 @@
 </head>
 <body>
 <h2>Voice Runner</h2>
-<p>"UMMMMM" = jump (orange blocks). "LAGAO" = slide (purple bars).</p>
+<p>"UMMMMM" = jump (orange blocks). "BABY" = slide (purple bars).</p>
 <canvas id="c" width="800" height="300"></canvas>
 <div id="meter"><div id="level"></div></div>
 <button id="start">Start</button>
@@ -141,7 +141,7 @@ function readVoice(dt, now) {
       last = decided;
       if (decided === 'jump') jump(Math.min(1, peak / 20));
     }
-    if (decided === 'slide') slideTime = 0.45;   // stays down between "la" and "gao"
+    if (decided === 'slide') slideTime = 0.45;   // stays down between "ba" and "by"
   } else {
     silentFor += dt;
     if (silentFor > (decided === 'slide' ? 0.3 : 0.1)) soundStart = 0;
@@ -219,11 +219,11 @@ function draw() {
   if (running && calibrate > 0 && analyser) {
     const msg = calibrate > 4 ? 'Stay quiet...'
       : calibrate > 2 ? 'Say UMMMMM and keep going'
-      : 'Now say LAGAO LAGAO LAGAO';
+      : 'Now say BABY BABY BABY';
     text(msg, 400, 120, 22);
-    if (tooSimilar) text('Sounds too alike. Try again: long ummm, then lagao.', 400, 150, 14);
+    if (tooSimilar) text('Sounds too alike. Try again: long ummm, then baby.', 400, 150, 14);
   } else if (templates.slide) {
-    const heard = last === 'slide' ? 'LAGAO (down)' : last === 'jump' ? 'UMMM (up)' : '-';
+    const heard = last === 'slide' ? 'BABY (down)' : last === 'jump' ? 'UMMM (up)' : '-';
     text('Last heard: ' + heard, 400, 25, 14);
   }
   if (over) text('Crashed! Press Start to retry', 400, 120, 24);
