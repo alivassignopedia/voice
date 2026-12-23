@@ -11,24 +11,19 @@
   #hud{top:calc(10px + env(safe-area-inset-top));font-size:20px;font-weight:bold;line-height:1.5}
   #cue{top:16%;font-size:36px;color:#ffe45e}
   #msg{top:25%;font-size:clamp(26px,5vw,48px);font-weight:bold;padding:0 12px}
-  #pop{top:40%;font-size:40px;font-weight:bold;color:#3dffb0;opacity:0;transition:.4s}
+  #pop{top:42%;font-size:36px;font-weight:bold;color:#3dffb0;opacity:0;transition:.4s}
   #bottom{bottom:calc(10px + env(safe-area-inset-bottom))}
-  button{pointer-events:auto;touch-action:none;-webkit-tap-highlight-color:transparent;font-size:16px;font-weight:bold;padding:12px 20px;margin:4px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;cursor:pointer;box-shadow:0 0 18px #ffe45e}
-  .pad{position:fixed;bottom:calc(120px + env(safe-area-inset-bottom));width:84px;height:84px;padding:0;border-radius:50%;opacity:.85}
-  #up{right:16px} #down{left:16px}
+  button{pointer-events:auto;font-size:16px;font-weight:bold;padding:12px 20px;margin:4px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;cursor:pointer;box-shadow:0 0 18px #ffe45e}
   #meter{width:200px;height:10px;margin:8px auto;background:#0006;border-radius:5px;overflow:hidden}
   #level{height:100%;width:0;background:#3dffb0}
-  @media (max-width:600px),(max-height:500px){#hud{font-size:14px}#cue{font-size:28px}#pop{font-size:30px}}
-  @media (max-height:500px){.pad{bottom:70px;width:70px;height:70px}}
+  @media (max-width:600px),(max-height:500px){#hud{font-size:14px}#cue{font-size:28px}#pop{font-size:28px}}
 </style>
 </head>
 <body>
 <div class="ui" id="hud"></div>
 <div class="ui" id="cue"></div>
-<div class="ui" id="msg">VOICE RUNNER 3D<br><small>"UMMMMM" = jump<br>"BABY" = slide</small></div>
+<div class="ui" id="msg">VOICE RUNNER 3D<br><small>"UMMM" = jump<br>"BABY" = slide</small></div>
 <div class="ui" id="pop"></div>
-<button class="pad" id="down">SLIDE</button>
-<button class="pad" id="up">JUMP</button>
 <div class="ui" id="bottom">
   <div id="meter"><div id="level"></div></div>
   <button id="start">Play</button><button id="teach">Teach voice again</button>
@@ -140,7 +135,7 @@ function reset() {
   obstacles = [];
   hero.position.y = vy = slideTime = score = combo = coins = 0;
   lives = 3; stage = 1; speed = 8; running = true; nextGap = 0;
-  soundStart = 0; decided = null;
+  clip = null;
   $('msg').innerHTML = '';
   setSky();
 }
@@ -172,8 +167,9 @@ function spawn() {
 }
 
 // ---------- voice ----------
-let analyser, data, noise = 0.5, phase = 0, samples = [];
-let templates = {}, sum = null, frames = 0, soundStart = 0, decided = null, silentFor = 0;
+let analyser, data, noise = 0.5;
+let examples, trained = false, teaching = false, stageNo = 0, limit = 0;
+let clip = null, quietTime = 0, noiseList = [], noiseTime = 0;
 
 async function setupMic() {
   if (analyser) return;
@@ -190,49 +186,58 @@ async function setupMic() {
     data = new Float32Array(analyser.fftSize);
     audio.createMediaStreamSource(stream).connect(analyser);
   } catch (e) {
-    alert('No microphone. Use the JUMP and SLIDE buttons.');
+    alert('This game needs the microphone. Allow access and open it from an https link.');
   }
 }
 
-function voiceShape() {
+// volume-independent "fingerprint" of the sound at this moment
+function fingerprint() {
   const spec = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(spec);
-  const hz = analyser.context.sampleRate / analyser.fftSize, bands = new Array(16).fill(0);
+  const hz = analyser.context.sampleRate / analyser.fftSize;
+  const bands = new Array(20).fill(1e-12);
   spec.forEach((db, i) => {
-    const b = Math.floor((i * hz - 80) / 195);
-    if (b >= 0 && b < 16) bands[b] += Math.pow(10, db / 10);
+    const b = Math.floor(20 * Math.log(i * hz / 100) / Math.log(50));
+    if (b >= 0 && b < 20) bands[b] += Math.pow(10, db / 10);
   });
-  const total = bands.reduce((a, v) => a + v, 0) || 1;
-  return bands.map(v => Math.sqrt(v / total));
+  const logs = bands.map(v => Math.log(v));
+  const mean = logs.reduce((a, v) => a + v, 0) / 20;
+  return logs.map(v => v - mean);
 }
-const add = (a, b) => a ? a.map((v, i) => v + b[i]) : b;
-const distance = (a, b) => a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0);
+
+const averageOf = list => list[0].map((_, i) => list.reduce((s, f) => s + f[i], 0) / list.length);
+
+// one sound = its beginning + the rest ("ba" then "by")
+function summary(frames) {
+  const early = frames.filter(x => x.age < 150).map(x => x.f);
+  const late = frames.filter(x => x.age >= 150).map(x => x.f);
+  return [...averageOf(early), ...averageOf(late.length ? late : early)];
+}
+
+const diff = (a, b) => a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0) / a.length;
+
+// average distance to the two nearest examples
+function closest(v, list) {
+  const d = list.filter(x => x !== v).map(x => diff(v, x)).sort((a, b) => a - b);
+  return (d[0] + d[1]) / 2;
+}
 
 function teach() {
-  templates = {}; samples = []; sum = null; frames = 0;
-  phase = 6; running = false;
+  examples = { jump: [], slide: [] };
+  trained = false; teaching = true; running = false;
+  stageNo = 0; clip = null; quietTime = 0;
+  noiseList = []; noiseTime = 1.5;
+  $('cue').textContent = '';
 }
 
-function learn(dt, quiet, level) {
-  const before = phase;
-  phase -= dt;
-  if (before > 4) {
-    samples.push(level);
-    noise = samples.reduce((a, b) => a + b, 0) / samples.length;
-    $('msg').textContent = 'Stay quiet...';
-    return;
-  }
-  const first = before > 2, into = (first ? 4 : 2) - before;
-  $('msg').textContent = first ? 'Say UMMMMM' : 'Say BABY BABY BABY';
-  if (into > 0.4 && into < 1.9 && level > quiet) { sum = add(sum, voiceShape()); frames++; }
-  if ((first && phase <= 2) || (!first && phase <= 0)) {
-    if (frames > 10) templates[first ? 'jump' : 'slide'] = sum.map(v => v / frames);
-    sum = null; frames = 0;
-  }
-  if (phase <= 0) {
-    if (templates.jump && templates.slide && distance(templates.jump, templates.slide) > 0.12) reset();
-    else { teach(); $('msg').textContent = 'Try again, louder and clearer'; }
-  }
+function finishTeaching() {
+  const all = [...examples.jump.map(v => [v, 'jump']), ...examples.slide.map(v => [v, 'slide'])];
+  const clear = all.every(([v, name]) =>
+    closest(v, examples[name]) < closest(v, examples[name === 'jump' ? 'slide' : 'jump']));
+  if (!clear) { teach(); pop('Too alike, try again'); return; }
+  limit = Math.max(...all.map(([v, name]) => closest(v, examples[name]))) * 2.5;
+  trained = true; teaching = false;
+  reset();
 }
 
 function listen(dt, now) {
@@ -240,42 +245,66 @@ function listen(dt, now) {
   analyser.getFloatTimeDomainData(data);
   const level = Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 100;
   $('level').style.width = Math.min(100, level * 4) + '%';
-  const quiet = Math.max(1.2, noise * 2.5);
-  if (phase > 0) return learn(dt, quiet, level);
-  if (!running) return;
 
-  if (level > quiet) {
-    silentFor = 0;
-    if (!soundStart) { soundStart = now; decided = null; sum = null; frames = 0; }
-    const age = now - soundStart;
-    if (!decided && age > 90) { sum = add(sum, voiceShape()); frames++; }
-    if (!decided && age > 240 && frames && templates.slide) {
-      const shape = sum.map(v => v / frames);
-      decided = distance(shape, templates.jump) < distance(shape, templates.slide) ? 'jump' : 'slide';
-      if (decided === 'jump') jump(Math.min(1, level / 20));
+  if (teaching && noiseTime > 0) {
+    noiseTime -= dt;
+    noiseList.push(level);
+    noise = noiseList.reduce((a, b) => a + b, 0) / noiseList.length;
+    $('msg').textContent = 'Stay quiet...';
+    return;
+  }
+  if (teaching) {
+    $('msg').textContent = (stageNo < 4 ? 'Say UMMM once' : 'Say BABY once') +
+      ` (${stageNo % 4 + 1}/4)`;
+  } else if (!running) return;
+
+  const loud = level > Math.max(1.2, noise * 2.5);
+  if (loud) {
+    quietTime = 0;
+    if (!clip) clip = { start: now, frames: [], done: false, move: null };
+  } else quietTime += dt;
+  if (!clip) return;
+
+  const age = now - clip.start;
+  if (loud && !clip.done) clip.frames.push({ age, f: fingerprint() });
+
+  if (!clip.done && (age > 300 || quietTime > 0.1)) {
+    clip.done = true;
+    if (clip.frames.length > 5 && clip.frames[0].age < 150) {
+      const v = summary(clip.frames);
+      if (teaching) {
+        examples[stageNo < 4 ? 'jump' : 'slide'].push(v);
+        stageNo++;
+        pop('Got it!');
+      } else {
+        const j = closest(v, examples.jump), s = closest(v, examples.slide);
+        if (Math.min(j, s) < limit) {       // ignore other noises
+          clip.move = j < s ? 'jump' : 'slide';
+          if (clip.move === 'jump') jump(Math.min(1, level / 20));
+        }
+      }
     }
-    if (decided === 'slide') slideTime = 0.45;
-  } else if ((silentFor += dt) > (decided === 'slide' ? 0.3 : 0.1)) soundStart = 0;
+  }
+  if (clip.move === 'slide' && loud) slideTime = 0.45;
+  if (quietTime > (clip.move === 'slide' || teaching ? 0.3 : 0.12)) {
+    clip = null;
+    if (teaching && stageNo === 8) finishTeaching();
+  }
 }
 
-// ---------- controls ----------
+// ---------- menu buttons ----------
 $('start').onclick = async () => {
   $('start').blur();
   if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
   await setupMic();
-  if (analyser && !templates.slide) teach(); else { phase = 0; reset(); }
+  if (!analyser) return;
+  if (trained) reset(); else teach();
 };
 $('teach').onclick = async () => {
   $('teach').blur();
   await setupMic();
   if (analyser) teach();
 };
-$('up').onpointerdown = e => { e.preventDefault(); jump(0.5); };
-$('down').onpointerdown = e => { e.preventDefault(); slideTime = 0.7; };
-addEventListener('keydown', e => {
-  if (e.key === 'ArrowUp') jump(0.5);
-  if (e.key === 'ArrowDown') slideTime = 0.6;
-});
 
 // ---------- loop ----------
 function update(dt) {
