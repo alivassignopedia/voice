@@ -3,39 +3,175 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Voice Runner</title>
+<title>Voice Runner 3D</title>
 <style>
-  body{margin:0;background:#1d2440;color:#fff;font-family:Verdana,sans-serif;text-align:center;padding:12px}
-  canvas{width:100%;max-width:800px;background:#9fd8f5;border-radius:10px}
-  button{font-size:18px;padding:10px 24px;margin:4px;border:0;border-radius:8px;background:#ffcf3f;cursor:pointer}
-  #meter{max-width:800px;height:18px;margin:10px auto;background:#3a4266}
-  #level{height:100%;width:0;background:#4ee08a}
+  body{margin:0;overflow:hidden;font-family:Verdana,sans-serif;color:#fff;background:linear-gradient(#120b3a,#6a1b8f 45%,#ff6f61 70%,#120b3a)}
+  canvas{display:block;touch-action:none}
+  .ui{position:fixed;left:0;right:0;text-align:center;pointer-events:none;text-shadow:0 2px 8px #000}
+  #hud{top:12px;font-size:20px;font-weight:bold}
+  #cue{top:14%;font-size:36px;color:#ffe45e}
+  #msg{top:24%;font-size:clamp(24px,5vw,48px);font-weight:bold}
+  #pop{top:36%;font-size:44px;font-weight:bold;color:#3dffb0;opacity:0;transition:.4s}
+  #bottom{bottom:16px}
+  button{pointer-events:auto;font-size:18px;font-weight:bold;padding:12px 28px;margin:4px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;cursor:pointer;box-shadow:0 0 18px #ffe45e}
+  #meter{width:240px;height:10px;margin:8px auto;background:#0006;border-radius:5px;overflow:hidden}
+  #level{height:100%;width:0;background:#3dffb0}
 </style>
 </head>
 <body>
-<h2>Voice Runner</h2>
-<p>"UMMMMM" = jump (orange blocks). "BABY" = slide (purple bars).</p>
-<canvas id="c" width="800" height="300"></canvas>
-<div id="meter"><div id="level"></div></div>
-<button id="start">Start</button>
-<button id="teach">Teach my voice again</button>
+<div class="ui" id="hud"></div>
+<div class="ui" id="cue"></div>
+<div class="ui" id="msg">VOICE RUNNER 3D<br><small>"UMMMMM" = jump &nbsp; "BABY" = slide</small></div>
+<div class="ui" id="pop"></div>
+<div class="ui" id="bottom">
+  <div id="meter"><div id="level"></div></div>
+  <button id="start">Play</button><button id="teach">Teach voice again</button>
+</div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
-const ctx = document.getElementById('c').getContext('2d');
 const $ = id => document.getElementById(id);
-const GROUND = 250, PX = 90, GRAVITY = 1800;
+const rnd = (a, b) => a + Math.random() * (b - a);
 
-let analyser, data, noise = 0.5, level = 0;
-let running = false, over = false, calibrate = 0, samples = [];
-let y = 0, vy = 0, slideTime = 0, obstacles = [], score = 0, best = 0, speed = 200;
-let soundStart = 0, peak = 0, decided = null, silentFor = 0, last = '-';
-let templates = { jump: null, slide: null }, sum = null, frames = 0, tooSimilar = false;
+// ---------- 3D world ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x6a1b8f, 20, 65);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+scene.add(new THREE.HemisphereLight(0xbbaaff, 0x221144, 0.9));
+const sun = new THREE.DirectionalLight(0xffc59e, 0.9);
+sun.position.set(5, 10, 4);
+sun.castShadow = true;
+scene.add(sun);
+
+const material = (color, glow) =>
+  new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: glow });
+
+function box(w, h, d, color, x, y, z, parent = scene, glow = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material(color, glow));
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  parent.add(m);
+  return m;
+}
+
+box(6, 1, 120, 0x1b1446, 0, -0.5, -50).receiveShadow = true;
+box(0.15, 0.1, 120, 0x00e5ff, -3, 0.05, -50, scene, 1);
+box(0.15, 0.1, 120, 0xff2bd6, 3, 0.05, -50, scene, 1);
+
+const scenery = [];
+for (let i = 0; i < 30; i++) scenery.push(box(0.12, 0.02, 1.8, 0xffffff, 0, 0.02, -i * 3, scene, 0.6));
+for (let i = 0; i < 44; i++) {
+  const h = rnd(2, 11), side = i % 2 ? 1 : -1;
+  const tower = box(rnd(1.5, 3), h, rnd(1.5, 3), 0x2a1d66, side * rnd(6, 14), h / 2 - 1, -(i >> 1) * 4, scene, 0.3);
+  box(0.3, 0.3, 0.05, i % 3 ? 0x00e5ff : 0xffe45e, 0, h / 2 - 0.5, 1.6, tower, 1);
+  scenery.push(tower);
+}
+
+// ---------- hero robot ----------
+const hero = new THREE.Group(), body = new THREE.Group();
+scene.add(hero); hero.add(body);
+box(0.8, 0.8, 0.5, 0xff3d6e, 0, 1.05, 0, body, 0.25);
+box(0.6, 0.5, 0.5, 0xffffff, 0, 1.72, 0, body, 0.15);
+box(0.5, 0.14, 0.05, 0x00e5ff, 0, 1.75, -0.27, body, 1);
+const limb = (x, y, color) => {
+  const pivot = new THREE.Group();
+  pivot.position.set(x, y, 0);
+  box(0.22, 0.65, 0.25, color, 0, -0.32, 0, pivot, 0.2);
+  body.add(pivot);
+  return pivot;
+};
+const legs = [limb(-0.22, 0.65, 0x00e5ff), limb(0.22, 0.65, 0x00e5ff)];
+const arms = [limb(-0.53, 1.4, 0xffe45e), limb(0.53, 1.4, 0xffe45e)];
+
+// ---------- effects ----------
+const sparks = [];
+function burst(color, count, z) {
+  for (let i = 0; i < count; i++) {
+    const p = box(0.12, 0.12, 0.12, color, rnd(-0.6, 0.6), hero.position.y + rnd(0, 1.2), z, scene, 1);
+    p.v = new THREE.Vector3(rnd(-4, 4), rnd(1, 6), rnd(-3, 3));
+    p.life = 0.7;
+    sparks.push(p);
+  }
+}
+
+let popTimer;
+function pop(words) {
+  const p = $('pop');
+  p.textContent = words; p.style.opacity = 1; p.style.transform = 'scale(1.3)';
+  clearTimeout(popTimer);
+  popTimer = setTimeout(() => { p.style.opacity = 0; p.style.transform = 'scale(1)'; }, 700);
+}
+
+// ---------- game state ----------
+const skies = [0x6a1b8f, 0x0b5d8f, 0x8f1b3d, 0x0f7a5a];
+let running = false, vy = 0, slideTime = 0, speed = 8, score = 0, combo = 0;
+let lives = 3, coins = 0, stage = 1;
+let best = 0, shake = 0, nextGap = 0, step = 0, obstacles = [];
+
+function setSky() {
+  const color = skies[(stage - 1) % skies.length];
+  scene.fog.color.set(color);
+  document.body.style.background =
+    `linear-gradient(#120b3a,#${color.toString(16).padStart(6, '0')} 45%,#ff6f61 70%,#120b3a)`;
+}
+
+function reset() {
+  obstacles.forEach(o => scene.remove(o.mesh));
+  obstacles = [];
+  hero.position.y = vy = slideTime = score = combo = coins = 0;
+  lives = 3; stage = 1; speed = 8; running = true; nextGap = 0;
+  soundStart = 0; decided = null;
+  $('msg').innerHTML = '';
+  setSky();
+}
+
+function jump(power) {
+  if (!running || hero.position.y > 0) return;
+  slideTime = 0;
+  vy = Math.sqrt(2 * 22 * (2.1 + 0.7 * power));
+  burst(0x00e5ff, 12, 0);
+}
+
+function spawn() {
+  const high = Math.random() < 0.5, mesh = new THREE.Group();
+  const len = high ? rnd(1.5, 5) : 0.6, h = rnd(0.6, 1.5);
+  if (high) {
+    box(5.6, 0.5, len, 0xb14dff, 0, 1.35, 0, mesh, 0.6);
+    box(5.6, 2, len, 0x4b1f8f, 0, 2.6, 0, mesh, 0.3);
+  } else {
+    box(5.6, h, len, 0xff8a1f, 0, h / 2, 0, mesh, 0.4);
+    box(5.6, 0.12, len + 0.05, 0xffe45e, 0, h, 0, mesh, 1);
+  }
+  const coin = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 20), material(0xffd400, 0.8));
+  coin.position.y = high ? 0.55 : h + 1.2;
+  mesh.add(coin);
+  mesh.position.z = -45;
+  scene.add(mesh);
+  obstacles.push({ mesh, coin, high, len, min: high ? 1.1 : 0, max: high ? 3.6 : h, passed: false });
+  nextGap = rnd(16, 23);
+}
+
+// ---------- voice ----------
+let analyser, data, noise = 0.5, phase = 0, samples = [];
+let templates = {}, sum = null, frames = 0, soundStart = 0, decided = null, silentFor = 0;
 
 async function setupMic() {
   if (analyser) return;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation:false, noiseSuppression:false, autoGainControl:false }
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     });
     const audio = new AudioContext();
     await audio.resume();
@@ -45,43 +181,14 @@ async function setupMic() {
     data = new Float32Array(analyser.fftSize);
     audio.createMediaStreamSource(stream).connect(analyser);
   } catch (e) {
-    alert('Microphone not available. Allow mic access, or play with the Up and Down arrow keys.');
+    alert('No microphone. You can tap the screen or use the arrow keys.');
   }
 }
 
-$('start').onclick = async () => {
-  $('start').blur();
-  await setupMic();
-  reset();
-};
-
-$('teach').onclick = async () => {
-  $('teach').blur();
-  templates = { jump: null, slide: null };
-  tooSimilar = false;
-  await setupMic();
-  reset();
-};
-
-function reset() {
-  obstacles = []; score = 0; speed = 200; y = vy = slideTime = 0;
-  soundStart = 0; decided = null; over = false; running = true; last = '-';
-  sum = null; frames = 0; samples = [];
-  calibrate = templates.jump && templates.slide ? 0 : 6;
-}
-
-function jump(power) {            // power: 0 to 1
-  if (y > 0) return;
-  slideTime = 0;
-  vy = Math.sqrt(2 * GRAVITY * (100 + 60 * power));
-}
-
-// Sound pattern: 16 frequency bands, 80-3200 Hz (includes low humming)
 function voiceShape() {
   const spec = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(spec);
-  const hz = analyser.context.sampleRate / analyser.fftSize;
-  const bands = new Array(16).fill(0);
+  const hz = analyser.context.sampleRate / analyser.fftSize, bands = new Array(16).fill(0);
   spec.forEach((db, i) => {
     const b = Math.floor((i * hz - 80) / 195);
     if (b >= 0 && b < 16) bands[b] += Math.pow(10, db / 10);
@@ -89,157 +196,184 @@ function voiceShape() {
   const total = bands.reduce((a, v) => a + v, 0) || 1;
   return bands.map(v => Math.sqrt(v / total));
 }
-
-const add = (a, b) => a ? a.map((v, i) => v + b[i]) : b.slice();
-const average = () => sum.map(v => v / frames);
+const add = (a, b) => a ? a.map((v, i) => v + b[i]) : b;
 const distance = (a, b) => a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0);
 
-function learn(quiet) {
-  if (calibrate > 4) {            // measure room noise
+function teach() {
+  templates = {}; samples = []; sum = null; frames = 0;
+  phase = 6; running = false;
+}
+
+function learn(dt, quiet, level) {
+  const before = phase;
+  phase -= dt;
+  if (before > 4) {
     samples.push(level);
     noise = samples.reduce((a, b) => a + b, 0) / samples.length;
-    sum = null; frames = 0;
+    $('msg').textContent = 'Stay quiet...';
     return;
   }
-  const name = calibrate > 2 ? 'jump' : 'slide';
-  const into = (calibrate > 2 ? 4 : 2) - calibrate;
+  const first = before > 2, into = (first ? 4 : 2) - before;
+  $('msg').textContent = first ? 'Say UMMMMM' : 'Say BABY BABY BABY';
   if (into > 0.4 && into < 1.9 && level > quiet) { sum = add(sum, voiceShape()); frames++; }
-  if (into >= 1.9 && frames) {
-    if (frames > 10) templates[name] = average();
+  if ((first && phase <= 2) || (!first && phase <= 0)) {
+    if (frames > 10) templates[first ? 'jump' : 'slide'] = sum.map(v => v / frames);
     sum = null; frames = 0;
   }
-  if (calibrate < 0.05) {
-    const missing = !templates.jump || !templates.slide;
-    if (missing || distance(templates.jump, templates.slide) < 0.12) {
-      tooSimilar = !missing;
-      templates = { jump: null, slide: null };
-      samples = [];
-      calibrate = 6;              // try again
-    } else tooSimilar = false;
+  if (phase <= 0) {
+    if (templates.jump && templates.slide && distance(templates.jump, templates.slide) > 0.12) reset();
+    else { teach(); $('msg').textContent = 'Try again, louder and clearer'; }
   }
 }
 
-function readVoice(dt, now) {
+function listen(dt, now) {
   if (!analyser) return;
   analyser.getFloatTimeDomainData(data);
-  level = Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 100;
+  const level = Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 100;
   $('level').style.width = Math.min(100, level * 4) + '%';
   const quiet = Math.max(1.2, noise * 2.5);
-
-  if (calibrate > 0) { learn(quiet); return; }
+  if (phase > 0) return learn(dt, quiet, level);
+  if (!running) return;
 
   if (level > quiet) {
     silentFor = 0;
-    if (!soundStart) { soundStart = now; peak = 0; decided = null; sum = null; frames = 0; }
-    peak = Math.max(peak, level);
+    if (!soundStart) { soundStart = now; decided = null; sum = null; frames = 0; }
     const age = now - soundStart;
-
     if (!decided && age > 90) { sum = add(sum, voiceShape()); frames++; }
-    if (!decided && age > 240 && frames) {
-      const shape = average();
+    if (!decided && age > 240 && frames && templates.slide) {
+      const shape = sum.map(v => v / frames);
       decided = distance(shape, templates.jump) < distance(shape, templates.slide) ? 'jump' : 'slide';
-      last = decided;
-      if (decided === 'jump') jump(Math.min(1, peak / 20));
+      if (decided === 'jump') jump(Math.min(1, level / 20));
     }
-    if (decided === 'slide') slideTime = 0.45;   // stays down between "ba" and "by"
-  } else {
-    silentFor += dt;
-    if (silentFor > (decided === 'slide' ? 0.3 : 0.1)) soundStart = 0;
-  }
+    if (decided === 'slide') slideTime = 0.45;
+  } else if ((silentFor += dt) > (decided === 'slide' ? 0.3 : 0.1)) soundStart = 0;
 }
 
-function spawn() {
-  const prev = obstacles[obstacles.length - 1];
-  if (prev && prev.x > 800 - prev.gap) return;
-  const slide = Math.random() < 0.5;
-  obstacles.push({
-    x: 820, slide,
-    w: slide ? 40 + Math.random() * 110 : 25,
-    h: slide ? 0 : 30 + Math.random() * 70,
-    gap: 380 + Math.random() * 140
+// ---------- controls ----------
+$('start').onclick = async () => {
+  $('start').blur();
+  await setupMic();
+  if (analyser && !templates.slide) teach(); else { phase = 0; reset(); }
+};
+$('teach').onclick = async () => {
+  $('teach').blur();
+  await setupMic();
+  if (analyser) teach();
+};
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowUp') jump(0.5);
+  if (e.key === 'ArrowDown') slideTime = 0.6;
+});
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (e.clientY < innerHeight / 2) jump(0.5);
+  else slideTime = 0.6;
+});
+
+// ---------- loop ----------
+function update(dt) {
+  speed += dt * 0.12;
+  score += dt * 10;
+  step += dt * speed * 1.4;
+  slideTime -= dt;
+  vy -= 22 * dt;
+  hero.position.y = Math.max(0, hero.position.y + vy * dt);
+  if (hero.position.y === 0) vy = 0;
+
+  for (const s of scenery) {
+    s.position.z += speed * dt;
+    if (s.position.z > 8) s.position.z -= 88;
+  }
+  nextGap -= speed * dt;
+  if (nextGap <= 0) spawn();
+
+  const y = hero.position.y, sliding = slideTime > 0 && y === 0;
+  const middle = y + (sliding ? 0.45 : 1);
+  let cue = '', hit = false;
+
+  for (const o of obstacles) {
+    const z = o.mesh.position.z += speed * dt;
+    if (z > -13 && z < -3 && !o.passed) cue = o.high ? 'Say BABY!' : 'Say UMMM!';
+
+    if (o.coin) {
+      o.coin.rotation.y += dt * 6;
+      if (Math.abs(z) < 0.6 && Math.abs(middle - o.coin.position.y) < 1) {
+        o.mesh.remove(o.coin); o.coin = null;
+        coins++; score += 50;
+        burst(0xffd400, 25, 0); pop('+50');
+      }
+    }
+    if (Math.abs(z) < o.len / 2 + 0.25 && y < o.max && y + (sliding ? 0.9 : 1.9) > o.min) hit = true;
+    else if (!o.passed && z > o.len / 2 + 0.5) {
+      o.passed = true; combo++;
+      score += 20 * combo;
+      burst(0xffe45e, 18, 0);
+      pop(['NICE!', 'GREAT!', 'AWESOME!', 'ON FIRE! 🔥'][Math.min(3, combo - 1)]);
+    }
+  }
+
+  if (hit) {
+    lives--; combo = 0; shake = 0.5;
+    burst(0xff3d6e, 50, 0);
+    if (navigator.vibrate) navigator.vibrate(200);
+    obstacles = obstacles.filter(o => {          // clear the path
+      if (Math.abs(o.mesh.position.z) > 4) return true;
+      scene.remove(o.mesh); return false;
+    });
+    if (lives > 0) pop('OUCH!');
+    else {
+      running = false; cue = '';
+      best = Math.max(best, Math.floor(score));
+      $('msg').innerHTML = `GAME OVER<br><small>Score ${Math.floor(score)}. Press Play.</small>`;
+    }
+  }
+
+  if (score > stage * 500) {
+    stage++; speed += 1;
+    setSky(); pop('LEVEL ' + stage);
+  }
+
+  $('cue').textContent = cue;
+  obstacles = obstacles.filter(o => {
+    if (o.mesh.position.z < 10) return true;
+    scene.remove(o.mesh);
+    return false;
   });
 }
-
-function update(dt, now) {
-  readVoice(dt, now);
-  if (!running) return;
-  if (calibrate > 0) { calibrate -= dt; return; }
-
-  vy -= GRAVITY * dt;
-  y = Math.max(0, y + vy * dt);
-  if (y === 0) vy = 0;
-  slideTime -= dt;
-  speed += 3 * dt;
-  score += dt * 10;
-  spawn();
-
-  const sliding = slideTime > 0 && y === 0;
-  const pw = sliding ? 50 : 30, ph = sliding ? 22 : 50;
-  const top = GROUND - y - ph, bottom = GROUND - y;
-
-  for (const o of obstacles) {
-    o.x -= speed * dt;
-    const oTop = o.slide ? 0 : GROUND - o.h;
-    const oBottom = o.slide ? GROUND - 30 : GROUND;
-    if (PX < o.x + o.w && PX + pw > o.x && top < oBottom && bottom > oTop) {
-      running = false; over = true;
-      best = Math.max(best, Math.floor(score));
-    }
-  }
-  obstacles = obstacles.filter(o => o.x + o.w > 0);
-}
-
-function text(t, x, y, size) {
-  ctx.fillStyle = '#1d2440';
-  ctx.font = `bold ${size}px Verdana`;
-  ctx.fillText(t, x, y);
-}
-
-function draw() {
-  ctx.clearRect(0, 0, 800, 300);
-  ctx.fillStyle = '#4a8f4f';
-  ctx.fillRect(0, GROUND, 800, 50);
-
-  for (const o of obstacles) {
-    ctx.fillStyle = o.slide ? '#7b4bb7' : '#e8702a';
-    if (o.slide) ctx.fillRect(o.x, 0, o.w, GROUND - 30);
-    else ctx.fillRect(o.x, GROUND - o.h, o.w, o.h);
-  }
-
-  const sliding = slideTime > 0 && y === 0;
-  const w = sliding ? 50 : 30, h = sliding ? 22 : 50;
-  ctx.fillStyle = '#d62f4b';
-  ctx.fillRect(PX, GROUND - y - h, w, h);
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(PX + w - 10, GROUND - y - h + 6, 6, 6);
-
-  ctx.textAlign = 'left';
-  text(`Score ${Math.floor(score)}   Best ${best}`, 12, 280, 16);
-  ctx.textAlign = 'center';
-  if (running && calibrate > 0 && analyser) {
-    const msg = calibrate > 4 ? 'Stay quiet...'
-      : calibrate > 2 ? 'Say UMMMMM and keep going'
-      : 'Now say BABY BABY BABY';
-    text(msg, 400, 120, 22);
-    if (tooSimilar) text('Sounds too alike. Try again: long ummm, then baby.', 400, 150, 14);
-  } else if (templates.slide) {
-    const heard = last === 'slide' ? 'BABY (down)' : last === 'jump' ? 'UMMM (up)' : '-';
-    text('Last heard: ' + heard, 400, 25, 14);
-  }
-  if (over) text('Crashed! Press Start to retry', 400, 120, 24);
-}
-
-addEventListener('keydown', e => {
-  if (e.key === 'ArrowUp') { e.preventDefault(); if (running) jump(0.6); }
-  if (e.key === 'ArrowDown') { e.preventDefault(); slideTime = 0.5; }
-});
 
 let previous = performance.now();
 function loop(now) {
   const dt = Math.min((now - previous) / 1000, 0.03);
   previous = now;
-  update(dt, now);
-  draw();
+  listen(dt, now);
+  if (running) update(dt);
+
+  const y = hero.position.y, sliding = slideTime > 0 && y === 0;
+  const swing = y > 0 ? 0.9 : Math.sin(step) * 0.9;
+  body.rotation.x += ((sliding ? 1.3 : -0.1) - body.rotation.x) * 0.3;
+  body.position.y = sliding ? 0.25 : Math.abs(Math.cos(step)) * 0.08;
+  legs[0].rotation.x = sliding ? 0 : swing;
+  legs[1].rotation.x = sliding ? 0 : -swing;
+  arms[0].rotation.x = -swing;
+  arms[1].rotation.x = swing;
+  if (sliding && running) burst(0xffaa33, 1, 0.5);
+
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i];
+    p.life -= dt; p.v.y -= 12 * dt;
+    p.position.addScaledVector(p.v, dt);
+    p.scale.setScalar(Math.max(0.01, p.life));
+    if (p.life <= 0) {
+      scene.remove(p); p.geometry.dispose(); p.material.dispose();
+      sparks.splice(i, 1);
+    }
+  }
+
+  shake = Math.max(0, shake - dt);
+  camera.position.set(2.8 + rnd(-shake, shake), 3.6 + y * 0.35 + rnd(-shake, shake), 6.5);
+  camera.lookAt(0, 1.2 + y * 0.3, -5);
+  $('hud').innerHTML = `Score ${Math.floor(score)} | Combo x${combo} | Best ${best}<br>` +
+    `${'❤️'.repeat(lives)} 🪙 ${coins} | Level ${stage}`;
+  renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
