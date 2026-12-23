@@ -2,27 +2,33 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Voice Runner 3D</title>
 <style>
-  body{margin:0;overflow:hidden;font-family:Verdana,sans-serif;color:#fff;background:linear-gradient(#120b3a,#6a1b8f 45%,#ff6f61 70%,#120b3a)}
+  body{margin:0;height:100dvh;overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none;font-family:Verdana,sans-serif;color:#fff;background:linear-gradient(#120b3a,#6a1b8f 45%,#ff6f61 70%,#120b3a)}
   canvas{display:block;touch-action:none}
   .ui{position:fixed;left:0;right:0;text-align:center;pointer-events:none;text-shadow:0 2px 8px #000}
-  #hud{top:12px;font-size:20px;font-weight:bold}
-  #cue{top:14%;font-size:36px;color:#ffe45e}
-  #msg{top:24%;font-size:clamp(24px,5vw,48px);font-weight:bold}
-  #pop{top:36%;font-size:44px;font-weight:bold;color:#3dffb0;opacity:0;transition:.4s}
-  #bottom{bottom:16px}
-  button{pointer-events:auto;font-size:18px;font-weight:bold;padding:12px 28px;margin:4px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;cursor:pointer;box-shadow:0 0 18px #ffe45e}
-  #meter{width:240px;height:10px;margin:8px auto;background:#0006;border-radius:5px;overflow:hidden}
+  #hud{top:calc(10px + env(safe-area-inset-top));font-size:20px;font-weight:bold;line-height:1.5}
+  #cue{top:16%;font-size:36px;color:#ffe45e}
+  #msg{top:25%;font-size:clamp(26px,5vw,48px);font-weight:bold;padding:0 12px}
+  #pop{top:40%;font-size:40px;font-weight:bold;color:#3dffb0;opacity:0;transition:.4s}
+  #bottom{bottom:calc(10px + env(safe-area-inset-bottom))}
+  button{pointer-events:auto;touch-action:none;-webkit-tap-highlight-color:transparent;font-size:16px;font-weight:bold;padding:12px 20px;margin:4px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;cursor:pointer;box-shadow:0 0 18px #ffe45e}
+  .pad{position:fixed;bottom:calc(120px + env(safe-area-inset-bottom));width:84px;height:84px;padding:0;border-radius:50%;opacity:.85}
+  #up{right:16px} #down{left:16px}
+  #meter{width:200px;height:10px;margin:8px auto;background:#0006;border-radius:5px;overflow:hidden}
   #level{height:100%;width:0;background:#3dffb0}
+  @media (max-width:600px),(max-height:500px){#hud{font-size:14px}#cue{font-size:28px}#pop{font-size:30px}}
+  @media (max-height:500px){.pad{bottom:70px;width:70px;height:70px}}
 </style>
 </head>
 <body>
 <div class="ui" id="hud"></div>
 <div class="ui" id="cue"></div>
-<div class="ui" id="msg">VOICE RUNNER 3D<br><small>"UMMMMM" = jump &nbsp; "BABY" = slide</small></div>
+<div class="ui" id="msg">VOICE RUNNER 3D<br><small>"UMMMMM" = jump<br>"BABY" = slide</small></div>
 <div class="ui" id="pop"></div>
+<button class="pad" id="down">SLIDE</button>
+<button class="pad" id="up">JUMP</button>
 <div class="ui" id="bottom">
   <div id="meter"><div id="level"></div></div>
   <button id="start">Play</button><button id="teach">Teach voice again</button>
@@ -32,11 +38,12 @@
 <script>
 const $ = id => document.getElementById(id);
 const rnd = (a, b) => a + Math.random() * (b - a);
+const phone = matchMedia('(pointer: coarse)').matches;
 
 // ---------- 3D world ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.shadowMap.enabled = true;
+renderer.setPixelRatio(Math.min(devicePixelRatio, phone ? 1.5 : 2));
+renderer.shadowMap.enabled = !phone;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0x6a1b8f, 20, 65);
@@ -45,6 +52,7 @@ const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
+  camera.fov = innerHeight > innerWidth ? 72 : 60;
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize); resize();
@@ -52,7 +60,7 @@ addEventListener('resize', resize); resize();
 scene.add(new THREE.HemisphereLight(0xbbaaff, 0x221144, 0.9));
 const sun = new THREE.DirectionalLight(0xffc59e, 0.9);
 sun.position.set(5, 10, 4);
-sun.castShadow = true;
+sun.castShadow = !phone;
 scene.add(sun);
 
 const material = (color, glow) =>
@@ -170,10 +178,11 @@ let templates = {}, sum = null, frames = 0, soundStart = 0, decided = null, sile
 async function setupMic() {
   if (analyser) return;
   try {
+    const audio = new (window.AudioContext || window.webkitAudioContext)();
+    audio.resume();   // must start during the tap on iPhone
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     });
-    const audio = new AudioContext();
     await audio.resume();
     analyser = audio.createAnalyser();
     analyser.fftSize = 2048;
@@ -181,7 +190,7 @@ async function setupMic() {
     data = new Float32Array(analyser.fftSize);
     audio.createMediaStreamSource(stream).connect(analyser);
   } catch (e) {
-    alert('No microphone. You can tap the screen or use the arrow keys.');
+    alert('No microphone. Use the JUMP and SLIDE buttons.');
   }
 }
 
@@ -252,6 +261,7 @@ function listen(dt, now) {
 // ---------- controls ----------
 $('start').onclick = async () => {
   $('start').blur();
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
   await setupMic();
   if (analyser && !templates.slide) teach(); else { phase = 0; reset(); }
 };
@@ -260,13 +270,11 @@ $('teach').onclick = async () => {
   await setupMic();
   if (analyser) teach();
 };
+$('up').onpointerdown = e => { e.preventDefault(); jump(0.5); };
+$('down').onpointerdown = e => { e.preventDefault(); slideTime = 0.7; };
 addEventListener('keydown', e => {
   if (e.key === 'ArrowUp') jump(0.5);
   if (e.key === 'ArrowDown') slideTime = 0.6;
-});
-renderer.domElement.addEventListener('pointerdown', e => {
-  if (e.clientY < innerHeight / 2) jump(0.5);
-  else slideTime = 0.6;
 });
 
 // ---------- loop ----------
@@ -323,7 +331,7 @@ function update(dt) {
     else {
       running = false; cue = '';
       best = Math.max(best, Math.floor(score));
-      $('msg').innerHTML = `GAME OVER<br><small>Score ${Math.floor(score)}. Press Play.</small>`;
+      $('msg').innerHTML = `GAME OVER<br><small>Score ${Math.floor(score)}. Tap Play.</small>`;
     }
   }
 
@@ -368,9 +376,12 @@ function loop(now) {
     }
   }
 
+  // camera: centred and further back on an upright phone
   shake = Math.max(0, shake - dt);
-  camera.position.set(2.8 + rnd(-shake, shake), 3.6 + y * 0.35 + rnd(-shake, shake), 6.5);
-  camera.lookAt(0, 1.2 + y * 0.3, -5);
+  const tall = innerHeight > innerWidth;
+  camera.position.set((tall ? 0 : 2.8) + rnd(-shake, shake),
+    (tall ? 4.6 : 3.6) + y * 0.35 + rnd(-shake, shake), tall ? 8.5 : 6.5);
+  camera.lookAt(0, (tall ? 1 : 1.2) + y * 0.3, -5);
   $('hud').innerHTML = `Score ${Math.floor(score)} | Combo x${combo} | Best ${best}<br>` +
     `${'❤️'.repeat(lives)} 🪙 ${coins} | Level ${stage}`;
   renderer.render(scene, camera);
