@@ -14,7 +14,7 @@
 </head>
 <body>
 <h2>Voice Runner</h2>
-<p>"AAAAHHH" = jump (orange blocks). "NOOO BABY" = slide (purple bars).</p>
+<p>"AAAAHHH" = jump (orange blocks). "BABY" = slide (purple bars).</p>
 <canvas id="c" width="800" height="300"></canvas>
 <div id="meter"><div id="level"></div></div>
 <button id="start">Start</button>
@@ -28,8 +28,8 @@ const GROUND = 250, PX = 90, GRAVITY = 1800;
 let analyser, data, noise = 1, level = 0;
 let running = false, over = false, calibrate = 0, samples = [];
 let y = 0, vy = 0, slideTime = 0, obstacles = [], score = 0, best = 0, speed = 200;
-let soundStart = 0, peak = 0, decided = null, silentFor = 0;
-let templates = { jump: null, slide: null }, sum = 0, frames = 0;
+let soundStart = 0, peak = 0, decided = null, silentFor = 0, last = '-';
+let templates = { jump: null, slide: null }, sum = null, frames = 0, tooSimilar = false;
 
 async function setupMic() {
   if (analyser) return;
@@ -40,8 +40,8 @@ async function setupMic() {
     const audio = new AudioContext();
     await audio.resume();
     analyser = audio.createAnalyser();
-    analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.3;
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.2;
     data = new Float32Array(analyser.fftSize);
     audio.createMediaStreamSource(stream).connect(analyser);
   } catch (e) {
@@ -58,15 +58,16 @@ $('start').onclick = async () => {
 $('teach').onclick = async () => {
   $('teach').blur();
   templates = { jump: null, slide: null };
+  tooSimilar = false;
   await setupMic();
   reset();
 };
 
 function reset() {
   obstacles = []; score = 0; speed = 200; y = vy = slideTime = 0;
-  soundStart = 0; decided = null; over = false; running = true;
-  sum = frames = 0; samples = [];
-  calibrate = templates.jump !== null && templates.slide !== null ? 0 : 6;
+  soundStart = 0; decided = null; over = false; running = true; last = '-';
+  sum = null; frames = 0; samples = [];
+  calibrate = templates.jump && templates.slide ? 0 : 6;
 }
 
 function jump(power) {            // power: 0 to 1
@@ -75,18 +76,47 @@ function jump(power) {            // power: 0 to 1
   vy = Math.sqrt(2 * GRAVITY * (80 + 80 * power));
 }
 
-// "aaa" has much more high energy than "ooo", so compare the two ranges
+// Sound pattern: 16 frequency bands, 200-3200 Hz
 function voiceShape() {
   const spec = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(spec);
   const hz = analyser.context.sampleRate / analyser.fftSize;
-  let low = 1e-12, high = 1e-12;
+  const bands = new Array(16).fill(0);
   spec.forEach((db, i) => {
-    const f = i * hz, power = Math.pow(10, db / 10);
-    if (f >= 150 && f < 750) low += power;
-    else if (f >= 750 && f < 1600) high += power;
+    const b = Math.floor((i * hz - 200) / 187.5);
+    if (b >= 0 && b < 16) bands[b] += Math.pow(10, db / 10);
   });
-  return Math.log(high / low);
+  const total = bands.reduce((a, v) => a + v, 0) || 1;
+  return bands.map(v => Math.sqrt(v / total));
+}
+
+const add = (a, b) => a ? a.map((v, i) => v + b[i]) : b.slice();
+const average = () => sum.map(v => v / frames);
+const distance = (a, b) => a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0);
+
+function learn(quiet) {
+  if (calibrate > 4) {            // measure room noise
+    samples.push(level);
+    noise = samples.reduce((a, b) => a + b, 0) / samples.length;
+    sum = null; frames = 0;
+    return;
+  }
+  const name = calibrate > 2 ? 'jump' : 'slide';
+  const into = (calibrate > 2 ? 4 : 2) - calibrate;
+  if (into > 0.4 && into < 1.9 && level > quiet) { sum = add(sum, voiceShape()); frames++; }
+  if (into >= 1.9 && frames) {
+    if (frames > 10) templates[name] = average();
+    sum = null; frames = 0;
+  }
+  if (calibrate < 0.05) {
+    const missing = !templates.jump || !templates.slide;
+    if (missing || distance(templates.jump, templates.slide) < 0.15) {
+      tooSimilar = !missing;
+      templates = { jump: null, slide: null };
+      samples = [];
+      calibrate = 6;              // try again
+    } else tooSimilar = false;
+  }
 }
 
 function readVoice(dt, now) {
@@ -96,50 +126,31 @@ function readVoice(dt, now) {
   $('level').style.width = Math.min(100, level * 2) + '%';
   const quiet = Math.max(2, noise * 2.5);
 
-  // Learning your two sounds
-  if (calibrate > 0) {
-    if (calibrate > 4) {
-      samples.push(level);
-      noise = samples.reduce((a, b) => a + b, 0) / samples.length;
-      sum = frames = 0;
-      return;
-    }
-    const name = calibrate > 2 ? 'jump' : 'slide';
-    const into = (calibrate > 2 ? 4 : 2) - calibrate;
-    if (into > 0.5 && into < 1.9 && level > quiet) { sum += voiceShape(); frames++; }
-    if (into >= 1.9 && frames) {
-      if (frames > 10) templates[name] = sum / frames;
-      sum = frames = 0;
-    }
-    if (calibrate < 0.05 && (templates.jump === null || templates.slide === null)) calibrate = 4;
-    return;
-  }
+  if (calibrate > 0) { learn(quiet); return; }
 
-  // Playing
   if (level > quiet) {
     silentFor = 0;
-    if (!soundStart) { soundStart = now; peak = 0; decided = null; sum = frames = 0; }
+    if (!soundStart) { soundStart = now; peak = 0; decided = null; sum = null; frames = 0; }
     peak = Math.max(peak, level);
     const age = now - soundStart;
 
-    // skip the start, so the "n" in "noo" doesn't confuse it
-    if (!decided && age > 90) { sum += voiceShape(); frames++; }
+    if (!decided && age > 90) { sum = add(sum, voiceShape()); frames++; }
     if (!decided && age > 220 && frames) {
-      const shape = sum / frames;
-      decided = Math.abs(shape - templates.jump) < Math.abs(shape - templates.slide) ? 'jump' : 'slide';
+      const shape = average();
+      decided = distance(shape, templates.jump) < distance(shape, templates.slide) ? 'jump' : 'slide';
+      last = decided;
       if (decided === 'jump') jump(Math.min(1, peak / 25));
     }
-    if (decided === 'slide') slideTime = 0.25;
+    if (decided === 'slide') slideTime = 0.45;   // stays down between "ba" and "by"
   } else {
     silentFor += dt;
-    // longer pause allowed, so "noo ... baby" counts as one command
-    if (silentFor > (decided === 'slide' ? 0.4 : 0.1)) soundStart = 0;
+    if (silentFor > (decided === 'slide' ? 0.3 : 0.1)) soundStart = 0;
   }
 }
 
 function spawn() {
-  const last = obstacles[obstacles.length - 1];
-  if (last && last.x > 800 - last.gap) return;
+  const prev = obstacles[obstacles.length - 1];
+  if (prev && prev.x > 800 - prev.gap) return;
   const slide = Math.random() < 0.5;
   obstacles.push({
     x: 820, slide,
@@ -208,8 +219,12 @@ function draw() {
   if (running && calibrate > 0 && analyser) {
     const msg = calibrate > 4 ? 'Stay quiet...'
       : calibrate > 2 ? 'Say AAAAHHHH and keep going'
-      : 'Now say NOOOOOO and keep going';
+      : 'Now say BABY BABY BABY';
     text(msg, 400, 120, 22);
+    if (tooSimilar) text('Sounds too alike. Try again: long aaah, then baby.', 400, 150, 14);
+  } else if (templates.slide) {
+    const heard = last === 'slide' ? 'BABY (down)' : last === 'jump' ? 'AAAH (up)' : '-';
+    text('Last heard: ' + heard, 400, 25, 14);
   }
   if (over) text('Crashed! Press Start to retry', 400, 120, 24);
 }
