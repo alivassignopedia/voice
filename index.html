@@ -22,7 +22,7 @@
 <body>
 <div class="ui" id="hud"></div>
 <div class="ui" id="cue"></div>
-<div class="ui" id="msg">VOICE RUNNER 3D<br><small>"UMMM" = jump<br>"BABY" = slide</small></div>
+<div class="ui" id="msg">VOICE RUNNER 3D<br><small>"SONA" = jump<br>"BABY" = slide</small></div>
 <div class="ui" id="pop"></div>
 <div class="ui" id="bottom">
   <div id="meter"><div id="level"></div></div>
@@ -31,7 +31,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
-const LINE = -18;   // voice brightness: above = BABY, below = UMMM
+const HISS = 0.25;   // lower if SONA is missed, raise if BABY makes you jump
 const $ = id => document.getElementById(id);
 const rnd = (a, b) => a + Math.random() * (b - a);
 const phone = matchMedia('(pointer: coarse)').matches;
@@ -181,7 +181,7 @@ async function setupMic() {
     await audio.resume();
     analyser = audio.createAnalyser();
     analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.2;
+    analyser.smoothingTimeConstant = 0;
     data = new Float32Array(analyser.fftSize);
     audio.createMediaStreamSource(stream).connect(analyser);
   } catch (e) {
@@ -189,44 +189,50 @@ async function setupMic() {
   }
 }
 
+// how much of the sound is high "sss" hiss
+function hissAmount() {
+  const spec = new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(spec);
+  const hz = analyser.context.sampleRate / analyser.fftSize;
+  let hiss = 0, total = 1e-12;
+  spec.forEach((db, i) => {
+    const f = i * hz, power = Math.pow(10, db / 10);
+    if (f > 80 && f < 10000) total += power;
+    if (f > 4000 && f < 10000) hiss += power;
+  });
+  return hiss / total;
+}
+
 function listen(dt, now) {
   if (!analyser) return;
   analyser.getFloatTimeDomainData(data);
   const level = Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 100;
   $('level').style.width = Math.min(100, level * 4) + '%';
-  noise = level < noise ? level : noise + dt * 0.3;   // follows room noise
+  noise = level < noise ? level : noise + dt * 0.2;   // follows room noise
   if (!running) return;
 
-  const loud = level > Math.max(1.5, noise * 2.5);
+  const loud = level > Math.max(1, noise * 2.5);
   if (loud) {
     quietTime = 0;
-    if (!clip) clip = { start: now, low: 1e-12, high: 1e-12, move: null };
+    if (!clip) clip = { start: now, move: null, hissTime: 0 };
   } else quietTime += dt;
   if (!clip) return;
 
-  if (loud && !clip.move) {
-    const spec = new Float32Array(analyser.frequencyBinCount);
-    analyser.getFloatFrequencyData(spec);
-    const hz = analyser.context.sampleRate / analyser.fftSize;
-    spec.forEach((db, i) => {
-      const f = i * hz, power = Math.pow(10, db / 10);
-      if (f > 80 && f < 1000) clip.low += power;
-      else if (f > 1700 && f < 4000) clip.high += power;
-    });
-
-    // "baby" is bright, "ummm" is dull
-    const age = now - clip.start;
-    const bright = 10 * Math.log10(clip.high / clip.low);
-    if (age > 100 && bright > LINE) clip.move = 'slide';
-    else if (age > 220) {
+  if (loud && clip.move !== 'jump') {
+    clip.hissTime = hissAmount() > HISS ? clip.hissTime + dt : 0;
+    if (clip.hissTime > 0.04) {                        // steady "sss" = SONA
       clip.move = 'jump';
-      jump(Math.min(1, level / 20));
+      slideTime = 0;
+      jump(0.8);
+      pop('SONA ⬆');
+    } else if (!clip.move && now - clip.start > 170) { // no hiss = BABY
+      clip.move = 'slide';
+      pop('BABY ⬇');
     }
-    if (clip.move) pop((clip.move === 'slide' ? 'BABY ' : 'UMMM ') + Math.round(bright));
   }
 
-  if (clip.move === 'slide' && loud) slideTime = 0.45;
-  if (quietTime > (clip.move === 'slide' ? 0.3 : 0.12)) clip = null;
+  if (clip.move === 'slide' && loud) slideTime = 0.5;
+  if (quietTime > (clip.move === 'slide' ? 0.25 : 0.12)) clip = null;
 }
 
 $('start').onclick = async () => {
@@ -259,7 +265,7 @@ function update(dt) {
 
   for (const o of obstacles) {
     const z = o.mesh.position.z += speed * dt;
-    if (z > -13 && z < -3 && !o.passed) cue = o.high ? 'Say BABY!' : 'Say UMMM!';
+    if (z > -13 && z < -3 && !o.passed) cue = o.high ? 'Say BABY!' : 'Say SONA!';
 
     if (o.coin) {
       o.coin.rotation.y += dt * 6;
