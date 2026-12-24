@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Voice Runner 3D</title>
 <style>
-  body{margin:0;height:100dvh;overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none;font-family:Verdana,sans-serif;color:#fff;background:linear-gradient(#120b3a,#6a1b8f 45%,#ff6f61 70%,#120b3a)}
+  body{margin:0;height:100dvh;overflow:hidden;user-select:none;-webkit-user-select:none;font-family:Verdana,sans-serif;color:#fff;background:linear-gradient(#120b3a,#6a1b8f 45%,#ff6f61 70%,#120b3a)}
   canvas{display:block}
-  .ui{position:fixed;left:0;right:0;text-align:center;pointer-events:none;text-shadow:0 2px 8px #000}
-  #hud{top:calc(12px + env(safe-area-inset-top));font-size:18px;font-weight:bold}
-  #cue{top:14%;font-size:34px;font-weight:bold;color:#ffe45e}
-  #msg{top:25%;font-size:clamp(26px,5vw,48px);font-weight:bold;padding:0 12px}
-  #pop{top:40%;font-size:32px;font-weight:bold;color:#3dffb0;opacity:0;transition:.3s}
+  .ui{position:fixed;left:0;right:0;text-align:center;pointer-events:none;text-shadow:0 2px 8px #000;font-weight:bold}
+  #hud{top:calc(12px + env(safe-area-inset-top));font-size:18px}
+  #cue{top:14%;font-size:34px;color:#ffe45e}
+  #msg{top:25%;font-size:clamp(26px,5vw,48px)}
+  #pop{top:40%;font-size:32px;color:#3dffb0;opacity:0;transition:.3s}
   #bottom{bottom:calc(14px + env(safe-area-inset-bottom))}
   #heard{font-size:14px;margin-bottom:8px}
   button{pointer-events:auto;font-size:18px;font-weight:bold;padding:12px 32px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;box-shadow:0 0 18px #ffe45e}
@@ -109,19 +109,18 @@ function pop(words) {
 }
 
 // ---------- game state ----------
-let running = false, vy = 0, slideTime = 0, speed = 5, score = 0, coins = 0;
-let best = 0, shake = 0, nextGap = 0, step = 0, obstacles = [];
+let running = false, waiting = false, vy = 0, slideTime = 0, speed = 5;
+let score = 0, streak = 0, nextGap = 0, step = 0, obstacles = [];
 
 function reset() {
   obstacles.forEach(o => scene.remove(o.mesh));
   obstacles = [];
-  hero.position.y = vy = slideTime = score = coins = nextGap = 0;
-  speed = 5; running = true;
+  hero.position.y = vy = slideTime = score = streak = nextGap = 0;
+  speed = 5; running = true; waiting = false;
   $('msg').innerHTML = '';
 }
 
 function jump() {
-  if (hero.position.y > 0) return;
   slideTime = 0;
   vy = Math.sqrt(2 * 22 * 2.65);
   burst(0x00e5ff, 12);
@@ -137,23 +136,21 @@ function spawn() {
     box(5.6, h, len, 0xff8a1f, 0, h / 2, 0, mesh, 0.4);
     box(5.6, 0.12, len + 0.05, 0xffe45e, 0, h, 0, mesh, 1);
   }
-  const coin = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 20), material(0xffd400, 0.8));
-  coin.position.y = high ? 0.55 : 3.2;
-  mesh.add(coin);
   mesh.position.z = -30;
   scene.add(mesh);
-  obstacles.push({ mesh, coin, high, len, passed: false,
-    min: high ? 1.1 : 0, max: high ? 3.6 : h });
+  obstacles.push({ mesh, high, len, word: high ? 'baby' : 'come', ready: false, acted: false, passed: false });
   nextGap = rnd(15, 20);
 }
 
 // ---------- voice words ----------
 let ears, micOK = true, used = {};
 
+// only the word needed for the next barrier counts
 function hear(word) {
-  if (!running) return;
-  if (word === 'come') { slideTime = 0; jump(); pop('COME ⬆'); }
-  else { slideTime = 1.2; pop('BABY ⬇'); }
+  const o = obstacles.find(o => !o.passed && !o.ready);
+  if (!running || !o || o.word !== word) return;
+  o.ready = true;
+  if (!waiting) { o.early = true; pop('✔ ' + word.toUpperCase()); }
 }
 
 function startEars() {
@@ -164,21 +161,27 @@ function startEars() {
   ears.lang = 'en-IN';
   ears.continuous = true;
   ears.interimResults = true;
+  ears.maxAlternatives = 5;
   ears.onstart = () => { used = {}; micOK = true; };
   ears.onresult = e => {
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      const said = e.results[i][0].transcript.toLowerCase();
-      $('heard').textContent = 'Mic: ' + said.slice(-30);
-      const words = said.match(/\b(come|cum|kam|calm|baby|babe|bebe)\b/g) || [];
-      for (let j = used[i] || 0; j < words.length; j++)
-        hear(words[j].startsWith('b') ? 'baby' : 'come');
-      used[i] = Math.max(used[i] || 0, words.length);
+      $('heard').textContent = 'Mic: ' + e.results[i][0].transcript.slice(-30);
+      const all = [...e.results[i]].map(g => g.transcript.toLowerCase()).join(' ');
+      const found = {
+        come: /\b(come|comes|cum|kam|kum|calm)\b|कम/.test(all),
+        baby: /\b(baby|babe|babies|bebe|bibi)\b|बेबी/.test(all)
+      };
+      used[i] = used[i] || {};
+      for (const word in found)
+        if (found[word] && !used[i][word]) { used[i][word] = true; hear(word); }
     }
   };
   ears.onerror = e => {
     if (e.error === 'not-allowed') { micOK = false; alert('Please allow the microphone.'); }
+    if (e.error === 'network') $('heard').textContent = 'Weak internet: voice is paused';
   };
   ears.onend = () => {
+    used = {};
     if (micOK) setTimeout(() => { try { ears.start(); } catch (x) {} }, 100);
     else ears = null;
   };
@@ -194,7 +197,14 @@ $('start').onclick = () => {
 
 // ---------- loop ----------
 function update(dt) {
-  speed += dt * 0.05;
+  const next = obstacles.find(o => !o.passed);
+  const stopAt = next && (next.high ? -(next.len / 2 + 1.8) : -3.2);
+  waiting = !!next && !next.ready && next.mesh.position.z >= stopAt;
+
+  $('cue').textContent = !next ? '' : next.ready ? '✔ Ready'
+    : 'Say ' + next.word.toUpperCase() + (waiting ? '! I am waiting' : ' now!');
+  if (waiting) return;               // hold until the right word is heard
+
   score += dt * 10;
   step += dt * speed * 1.8;
   slideTime -= dt;
@@ -209,37 +219,21 @@ function update(dt) {
   nextGap -= speed * dt;
   if (nextGap <= 0) spawn();
 
-  let cue = '';
   for (const o of obstacles) {
     const z = o.mesh.position.z += speed * dt;
-    if (!o.passed && !cue) {
-      const word = o.high ? 'BABY' : 'COME';
-      const front = z + o.len / 2;           // nearest edge of the barrier
-      cue = front < -speed * 1.6 ? 'Get ready: ' + word : 'SAY ' + word + ' NOW!';
-    }
 
-    const y = hero.position.y, sliding = slideTime > 0 && y === 0;
-    if (o.coin) {
-      o.coin.rotation.y += dt * 6;
-      if (Math.abs(z) < 0.6 && Math.abs(y + (sliding ? 0.45 : 1) - o.coin.position.y) < 1) {
-        o.mesh.remove(o.coin); o.coin = null;
-        coins++; score += 50;
-        burst(0xffd400, 25);
-      }
-    }
-    if (Math.abs(z) < o.len / 2 + 0.25 && y < o.max && y + (sliding ? 0.9 : 1.9) > o.min) {
-      running = false; shake = 0.5; cue = '';
-      best = Math.max(best, Math.floor(score));
-      burst(0xff3d6e, 50);
-      $('msg').innerHTML = `GAME OVER<br><small>Score ${Math.floor(score)}. Tap Play.</small>`;
-      break;
-    }
+    // the game does the timing for you
+    if (o.ready && o.high && z > -(o.len / 2 + 1.5) && z < o.len / 2 + 0.6) slideTime = 0.15;
+    if (o.ready && !o.high && !o.acted && z > -speed * 0.5) { o.acted = true; jump(); }
+
     if (!o.passed && z > o.len / 2 + 0.5) {
-      o.passed = true; score += 20;
-      burst(0xffe45e, 18); pop('NICE!');
+      o.passed = true;
+      streak = o.early ? streak + 1 : 0;
+      score += 20 + streak * 10;
+      burst(0xffe45e, 18);
+      pop(o.early ? 'PERFECT! x' + streak : 'NICE!');
     }
   }
-  $('cue').textContent = cue;
 
   obstacles = obstacles.filter(o => {
     if (o.mesh.position.z < 10) return true;
@@ -255,9 +249,10 @@ function loop(now) {
   if (running) update(dt);
 
   const y = hero.position.y, sliding = slideTime > 0 && y === 0;
-  const swing = y > 0 ? 0.9 : running ? Math.sin(step) * 0.9 : 0;
+  const moving = running && !waiting;
+  const swing = y > 0 ? 0.9 : moving ? Math.sin(step) * 0.9 : 0;
   body.rotation.x += ((sliding ? 1.3 : -0.1) - body.rotation.x) * 0.3;
-  body.position.y = sliding ? 0.25 : Math.abs(Math.cos(step)) * 0.08;
+  body.position.y = sliding ? 0.25 : moving ? Math.abs(Math.cos(step)) * 0.08 : 0;
   legs[0].rotation.x = sliding ? 0 : swing;
   legs[1].rotation.x = sliding ? 0 : -swing;
   arms[0].rotation.x = -swing;
@@ -274,12 +269,10 @@ function loop(now) {
     }
   }
 
-  shake = Math.max(0, shake - dt);
   const tall = innerHeight > innerWidth;
-  camera.position.set((tall ? 0 : 2.8) + rnd(-shake, shake),
-    (tall ? 4.6 : 3.6) + y * 0.35, tall ? 8.5 : 6.5);
+  camera.position.set(tall ? 0 : 2.8, (tall ? 4.6 : 3.6) + y * 0.35, tall ? 8.5 : 6.5);
   camera.lookAt(0, (tall ? 1 : 1.2) + y * 0.3, -5);
-  $('hud').textContent = `Score ${Math.floor(score)} | 🪙 ${coins} | Best ${best}`;
+  $('hud').textContent = `Score ${Math.floor(score)} | Streak x${streak}`;
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
