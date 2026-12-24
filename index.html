@@ -6,17 +6,15 @@
 <title>Voice Runner 3D</title>
 <style>
   body{margin:0;height:100dvh;overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none;font-family:Verdana,sans-serif;color:#fff;background:linear-gradient(#120b3a,#6a1b8f 45%,#ff6f61 70%,#120b3a)}
-  canvas{display:block;touch-action:none}
+  canvas{display:block}
   .ui{position:fixed;left:0;right:0;text-align:center;pointer-events:none;text-shadow:0 2px 8px #000}
-  #hud{top:calc(10px + env(safe-area-inset-top));font-size:20px;font-weight:bold;line-height:1.5}
-  #cue{top:16%;font-size:36px;color:#ffe45e}
+  #hud{top:calc(12px + env(safe-area-inset-top));font-size:18px;font-weight:bold}
+  #cue{top:14%;font-size:34px;font-weight:bold;color:#ffe45e}
   #msg{top:25%;font-size:clamp(26px,5vw,48px);font-weight:bold;padding:0 12px}
-  #pop{top:42%;font-size:34px;font-weight:bold;color:#3dffb0;opacity:0;transition:.4s}
-  #bottom{bottom:calc(10px + env(safe-area-inset-bottom))}
-  button{pointer-events:auto;font-size:18px;font-weight:bold;padding:12px 32px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;cursor:pointer;box-shadow:0 0 18px #ffe45e}
-  #meter{width:200px;height:10px;margin:8px auto;background:#0006;border-radius:5px;overflow:hidden}
-  #level{height:100%;width:0;background:#3dffb0}
-  @media (max-width:600px),(max-height:500px){#hud{font-size:14px}#cue{font-size:28px}#pop{font-size:26px}}
+  #pop{top:40%;font-size:32px;font-weight:bold;color:#3dffb0;opacity:0;transition:.3s}
+  #bottom{bottom:calc(14px + env(safe-area-inset-bottom))}
+  #heard{font-size:14px;margin-bottom:8px}
+  button{pointer-events:auto;font-size:18px;font-weight:bold;padding:12px 32px;border:0;border-radius:30px;background:#ffe45e;color:#120b3a;box-shadow:0 0 18px #ffe45e}
 </style>
 </head>
 <body>
@@ -24,22 +22,16 @@
 <div class="ui" id="cue"></div>
 <div class="ui" id="msg">VOICE RUNNER 3D<br><small>"SONA" = jump<br>"BABY" = slide</small></div>
 <div class="ui" id="pop"></div>
-<div class="ui" id="bottom">
-  <div id="meter"><div id="level"></div></div>
-  <button id="start">Play</button>
-</div>
+<div class="ui" id="bottom"><div id="heard"></div><button id="start">Play</button></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
-const HISS = 0.25;   // lower if SONA is missed, raise if BABY makes you jump
 const $ = id => document.getElementById(id);
 const rnd = (a, b) => a + Math.random() * (b - a);
-const phone = matchMedia('(pointer: coarse)').matches;
 
 // ---------- 3D world ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, phone ? 1.5 : 2));
-renderer.shadowMap.enabled = !phone;
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0x6a1b8f, 20, 65);
@@ -56,7 +48,6 @@ addEventListener('resize', resize); resize();
 scene.add(new THREE.HemisphereLight(0xbbaaff, 0x221144, 0.9));
 const sun = new THREE.DirectionalLight(0xffc59e, 0.9);
 sun.position.set(5, 10, 4);
-sun.castShadow = !phone;
 scene.add(sun);
 
 const material = (color, glow) =>
@@ -65,12 +56,11 @@ const material = (color, glow) =>
 function box(w, h, d, color, x, y, z, parent = scene, glow = 0) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material(color, glow));
   m.position.set(x, y, z);
-  m.castShadow = true;
   parent.add(m);
   return m;
 }
 
-box(6, 1, 120, 0x1b1446, 0, -0.5, -50).receiveShadow = true;
+box(6, 1, 120, 0x1b1446, 0, -0.5, -50);
 box(0.15, 0.1, 120, 0x00e5ff, -3, 0.05, -50, scene, 1);
 box(0.15, 0.1, 120, 0xff2bd6, 3, 0.05, -50, scene, 1);
 
@@ -101,9 +91,9 @@ const arms = [limb(-0.53, 1.4, 0xffe45e), limb(0.53, 1.4, 0xffe45e)];
 
 // ---------- effects ----------
 const sparks = [];
-function burst(color, count, z) {
+function burst(color, count) {
   for (let i = 0; i < count; i++) {
-    const p = box(0.12, 0.12, 0.12, color, rnd(-0.6, 0.6), hero.position.y + rnd(0, 1.2), z, scene, 1);
+    const p = box(0.12, 0.12, 0.12, color, rnd(-0.6, 0.6), hero.position.y + rnd(0, 1.2), 0, scene, 1);
     p.v = new THREE.Vector3(rnd(-4, 4), rnd(1, 6), rnd(-3, 3));
     p.life = 0.7;
     sparks.push(p);
@@ -112,45 +102,34 @@ function burst(color, count, z) {
 
 let popTimer;
 function pop(words) {
-  const p = $('pop');
-  p.textContent = words; p.style.opacity = 1; p.style.transform = 'scale(1.3)';
+  $('pop').textContent = words;
+  $('pop').style.opacity = 1;
   clearTimeout(popTimer);
-  popTimer = setTimeout(() => { p.style.opacity = 0; p.style.transform = 'scale(1)'; }, 700);
+  popTimer = setTimeout(() => $('pop').style.opacity = 0, 900);
 }
 
 // ---------- game state ----------
-const skies = [0x6a1b8f, 0x0b5d8f, 0x8f1b3d, 0x0f7a5a];
-let running = false, vy = 0, slideTime = 0, speed = 8, score = 0, combo = 0;
-let lives = 3, coins = 0, stage = 1;
+let running = false, vy = 0, slideTime = 0, speed = 6, score = 0, coins = 0;
 let best = 0, shake = 0, nextGap = 0, step = 0, obstacles = [];
-
-function setSky() {
-  const color = skies[(stage - 1) % skies.length];
-  scene.fog.color.set(color);
-  document.body.style.background =
-    `linear-gradient(#120b3a,#${color.toString(16).padStart(6, '0')} 45%,#ff6f61 70%,#120b3a)`;
-}
 
 function reset() {
   obstacles.forEach(o => scene.remove(o.mesh));
   obstacles = [];
-  hero.position.y = vy = slideTime = score = combo = coins = 0;
-  lives = 3; stage = 1; speed = 8; running = true; nextGap = 0;
-  clip = null;
+  hero.position.y = vy = slideTime = score = coins = nextGap = 0;
+  speed = 6; running = true;
   $('msg').innerHTML = '';
-  setSky();
 }
 
-function jump(power) {
-  if (!running || hero.position.y > 0) return;
+function jump() {
+  if (hero.position.y > 0) return;
   slideTime = 0;
-  vy = Math.sqrt(2 * 22 * (2.1 + 0.7 * power));
-  burst(0x00e5ff, 12, 0);
+  vy = Math.sqrt(2 * 22 * 2.65);
+  burst(0x00e5ff, 12);
 }
 
 function spawn() {
   const high = Math.random() < 0.5, mesh = new THREE.Group();
-  const len = high ? rnd(1.5, 5) : 0.6, h = rnd(0.6, 1.5);
+  const len = high ? rnd(1.5, 4) : 0.6, h = rnd(0.6, 1.5);
   if (high) {
     box(5.6, 0.5, len, 0xb14dff, 0, 1.35, 0, mesh, 0.6);
     box(5.6, 2, len, 0x4b1f8f, 0, 2.6, 0, mesh, 0.3);
@@ -159,94 +138,69 @@ function spawn() {
     box(5.6, 0.12, len + 0.05, 0xffe45e, 0, h, 0, mesh, 1);
   }
   const coin = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 20), material(0xffd400, 0.8));
-  coin.position.y = high ? 0.55 : h + 1.2;
+  coin.position.y = high ? 0.55 : 3.2;
   mesh.add(coin);
-  mesh.position.z = -45;
+  mesh.position.z = -32;
   scene.add(mesh);
-  obstacles.push({ mesh, coin, high, len, min: high ? 1.1 : 0, max: high ? 3.6 : h, passed: false });
-  nextGap = rnd(16, 23);
+  obstacles.push({ mesh, coin, high, len, command: null, passed: false,
+    min: high ? 1.1 : 0, max: high ? 3.6 : h });
+  nextGap = rnd(16, 22);
 }
 
-// ---------- voice ----------
-let analyser, data, noise = 0.5, clip = null, quietTime = 0;
+// ---------- voice words ----------
+let ears, allowed = true, used = {};
 
-async function setupMic() {
-  if (analyser) return;
-  try {
-    const audio = new (window.AudioContext || window.webkitAudioContext)();
-    audio.resume();   // must start during the tap on iPhone
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-    });
-    await audio.resume();
-    analyser = audio.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0;
-    data = new Float32Array(analyser.fftSize);
-    audio.createMediaStreamSource(stream).connect(analyser);
-  } catch (e) {
-    alert('This game needs the microphone. Allow access and open it from an https link.');
-  }
-}
-
-// how much of the sound is high "sss" hiss
-function hissAmount() {
-  const spec = new Float32Array(analyser.frequencyBinCount);
-  analyser.getFloatFrequencyData(spec);
-  const hz = analyser.context.sampleRate / analyser.fftSize;
-  let hiss = 0, total = 1e-12;
-  spec.forEach((db, i) => {
-    const f = i * hz, power = Math.pow(10, db / 10);
-    if (f > 80 && f < 10000) total += power;
-    if (f > 4000 && f < 10000) hiss += power;
-  });
-  return hiss / total;
-}
-
-function listen(dt, now) {
-  if (!analyser) return;
-  analyser.getFloatTimeDomainData(data);
-  const level = Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 100;
-  $('level').style.width = Math.min(100, level * 4) + '%';
-  noise = level < noise ? level : noise + dt * 0.2;   // follows room noise
+function hear(word) {
   if (!running) return;
-
-  const loud = level > Math.max(1, noise * 2.5);
-  if (loud) {
-    quietTime = 0;
-    if (!clip) clip = { start: now, move: null, hissTime: 0 };
-  } else quietTime += dt;
-  if (!clip) return;
-
-  if (loud && clip.move !== 'jump') {
-    clip.hissTime = hissAmount() > HISS ? clip.hissTime + dt : 0;
-    if (clip.hissTime > 0.04) {                        // steady "sss" = SONA
-      clip.move = 'jump';
-      slideTime = 0;
-      jump(0.8);
-      pop('SONA ⬆');
-    } else if (!clip.move && now - clip.start > 170) { // no hiss = BABY
-      clip.move = 'slide';
-      pop('BABY ⬇');
-    }
-  }
-
-  if (clip.move === 'slide' && loud) slideTime = 0.5;
-  if (quietTime > (clip.move === 'slide' ? 0.25 : 0.12)) clip = null;
+  const next = obstacles.find(o => !o.passed);
+  pop('Heard ' + word.toUpperCase());
+  if (next) next.command = word;          // done at the right moment
+  else if (word === 'sona') jump();
+  else slideTime = 1;
 }
 
-$('start').onclick = async () => {
+function startListening() {
+  if (ears) return true;
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech) { alert('Please open this game in Chrome.'); return false; }
+
+  ears = new Speech();
+  ears.lang = 'en-IN';
+  ears.continuous = true;
+  ears.interimResults = true;
+  ears.onstart = () => { used = {}; allowed = true; };
+  ears.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const said = e.results[i][0].transcript.toLowerCase();
+      $('heard').textContent = 'Mic: ' + said.slice(-30);
+      const words = said.match(/baby|babe|sona|sonar|sonna|soona|sauna/g) || [];
+      for (let j = used[i] || 0; j < words.length; j++)
+        hear(words[j].startsWith('bab') ? 'baby' : 'sona');
+      used[i] = Math.max(used[i] || 0, words.length);
+    }
+  };
+  ears.onerror = e => {
+    if (e.error === 'not-allowed') { allowed = false; alert('Please allow the microphone.'); }
+  };
+  ears.onend = () => {
+    if (allowed) setTimeout(() => { try { ears.start(); } catch (x) {} }, 200);
+    else ears = null;
+  };
+  ears.start();
+  return true;
+}
+
+$('start').onclick = () => {
   $('start').blur();
   if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
-  await setupMic();
-  if (analyser) reset();
+  if (startListening()) reset();
 };
 
 // ---------- loop ----------
 function update(dt) {
-  speed += dt * 0.12;
+  speed += dt * 0.08;
   score += dt * 10;
-  step += dt * speed * 1.4;
+  step += dt * speed * 1.6;
   slideTime -= dt;
   vy -= 22 * dt;
   hero.position.y = Math.max(0, hero.position.y + vy * dt);
@@ -259,53 +213,40 @@ function update(dt) {
   nextGap -= speed * dt;
   if (nextGap <= 0) spawn();
 
-  const y = hero.position.y, sliding = slideTime > 0 && y === 0;
-  const middle = y + (sliding ? 0.45 : 1);
-  let cue = '', hit = false;
-
+  let cue = '';
   for (const o of obstacles) {
     const z = o.mesh.position.z += speed * dt;
-    if (z > -13 && z < -3 && !o.passed) cue = o.high ? 'Say BABY!' : 'Say SONA!';
+    if (!o.passed && !cue) cue = o.high ? 'Say BABY!' : 'Say SONA!';
 
+    // carry out the spoken word when the barrier is close
+    if (!o.passed && o.command === 'sona' && z > -speed * 0.5) {
+      jump(); o.command = null;
+    }
+    if (o.command === 'baby' && z > -(o.len / 2 + 1.5) && z < o.len / 2 + 0.6) slideTime = 0.15;
+
+    const y = hero.position.y, sliding = slideTime > 0 && y === 0;
     if (o.coin) {
       o.coin.rotation.y += dt * 6;
-      if (Math.abs(z) < 0.6 && Math.abs(middle - o.coin.position.y) < 1) {
+      if (Math.abs(z) < 0.6 && Math.abs(y + (sliding ? 0.45 : 1) - o.coin.position.y) < 1) {
         o.mesh.remove(o.coin); o.coin = null;
         coins++; score += 50;
-        burst(0xffd400, 25, 0);
+        burst(0xffd400, 25);
       }
     }
-    if (Math.abs(z) < o.len / 2 + 0.25 && y < o.max && y + (sliding ? 0.9 : 1.9) > o.min) hit = true;
-    else if (!o.passed && z > o.len / 2 + 0.5) {
-      o.passed = true; combo++;
-      score += 20 * combo;
-      burst(0xffe45e, 18, 0);
-      pop(['NICE!', 'GREAT!', 'AWESOME!', 'ON FIRE! 🔥'][Math.min(3, combo - 1)]);
-    }
-  }
-
-  if (hit) {
-    lives--; combo = 0; shake = 0.5;
-    burst(0xff3d6e, 50, 0);
-    if (navigator.vibrate) navigator.vibrate(200);
-    obstacles = obstacles.filter(o => {          // clear the path
-      if (Math.abs(o.mesh.position.z) > 4) return true;
-      scene.remove(o.mesh); return false;
-    });
-    if (lives > 0) pop('OUCH!');
-    else {
-      running = false; cue = '';
+    if (Math.abs(z) < o.len / 2 + 0.25 && y < o.max && y + (sliding ? 0.9 : 1.9) > o.min) {
+      running = false; shake = 0.5; cue = '';
       best = Math.max(best, Math.floor(score));
+      burst(0xff3d6e, 50);
       $('msg').innerHTML = `GAME OVER<br><small>Score ${Math.floor(score)}. Tap Play.</small>`;
+      break;
+    }
+    if (!o.passed && z > o.len / 2 + 0.5) {
+      o.passed = true; score += 20;
+      burst(0xffe45e, 18); pop('NICE!');
     }
   }
-
-  if (score > stage * 500) {
-    stage++; speed += 1;
-    setSky(); pop('LEVEL ' + stage);
-  }
-
   $('cue').textContent = cue;
+
   obstacles = obstacles.filter(o => {
     if (o.mesh.position.z < 10) return true;
     scene.remove(o.mesh);
@@ -317,7 +258,6 @@ let previous = performance.now();
 function loop(now) {
   const dt = Math.min((now - previous) / 1000, 0.03);
   previous = now;
-  listen(dt, now);
   if (running) update(dt);
 
   const y = hero.position.y, sliding = slideTime > 0 && y === 0;
@@ -328,7 +268,6 @@ function loop(now) {
   legs[1].rotation.x = sliding ? 0 : -swing;
   arms[0].rotation.x = -swing;
   arms[1].rotation.x = swing;
-  if (sliding && running) burst(0xffaa33, 1, 0.5);
 
   for (let i = sparks.length - 1; i >= 0; i--) {
     const p = sparks[i];
@@ -341,14 +280,12 @@ function loop(now) {
     }
   }
 
-  // camera: centred and further back on an upright phone
   shake = Math.max(0, shake - dt);
   const tall = innerHeight > innerWidth;
   camera.position.set((tall ? 0 : 2.8) + rnd(-shake, shake),
-    (tall ? 4.6 : 3.6) + y * 0.35 + rnd(-shake, shake), tall ? 8.5 : 6.5);
+    (tall ? 4.6 : 3.6) + y * 0.35, tall ? 8.5 : 6.5);
   camera.lookAt(0, (tall ? 1 : 1.2) + y * 0.3, -5);
-  $('hud').innerHTML = `Score ${Math.floor(score)} | Combo x${combo} | Best ${best}<br>` +
-    `${'❤️'.repeat(lives)} 🪙 ${coins} | Level ${stage}`;
+  $('hud').textContent = `Score ${Math.floor(score)} | 🪙 ${coins} | Best ${best}`;
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
