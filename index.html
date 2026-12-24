@@ -9,7 +9,7 @@
   canvas{display:block}
   .ui{position:fixed;left:0;right:0;text-align:center;pointer-events:none;text-shadow:0 2px 8px #000;font-weight:bold}
   #hud{top:calc(12px + env(safe-area-inset-top));font-size:18px}
-  #cue{top:14%;font-size:34px;color:#ffe45e}
+  #cue{top:14%;font-size:32px;color:#ffe45e}
   #msg{top:25%;font-size:clamp(26px,5vw,48px)}
   #pop{top:40%;font-size:32px;color:#3dffb0;opacity:0;transition:.3s}
   #bottom{bottom:calc(14px + env(safe-area-inset-bottom))}
@@ -50,11 +50,9 @@ const sun = new THREE.DirectionalLight(0xffc59e, 0.9);
 sun.position.set(5, 10, 4);
 scene.add(sun);
 
-const material = (color, glow) =>
-  new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: glow });
-
 function box(w, h, d, color, x, y, z, parent = scene, glow = 0) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material(color, glow));
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: glow }));
   m.position.set(x, y, z);
   parent.add(m);
   return m;
@@ -109,14 +107,15 @@ function pop(words) {
 }
 
 // ---------- game state ----------
-let running = false, waiting = false, vy = 0, slideTime = 0, speed = 5;
+const speed = 5;
+let running = false, waiting = false, vy = 0, slideTime = 0;
 let score = 0, streak = 0, nextGap = 0, step = 0, obstacles = [];
 
 function reset() {
   obstacles.forEach(o => scene.remove(o.mesh));
   obstacles = [];
   hero.position.y = vy = slideTime = score = streak = nextGap = 0;
-  speed = 5; running = true; waiting = false;
+  running = true; waiting = false;
   $('msg').innerHTML = '';
 }
 
@@ -143,48 +142,52 @@ function spawn() {
 }
 
 // ---------- voice words ----------
-let ears, micOK = true, used = {};
+const patterns = {
+  come: /\b(come|comes|cum|kam|kum|calm)\b|कम/,
+  baby: /\b(baby|babe|babies|bebe|bibi)\b|बेबी/
+};
+let ears, micOK = true;
+const nextBarrier = () => obstacles.find(o => !o.passed && !o.ready);
 
-// only the word needed for the next barrier counts
-function hear(word) {
-  const o = obstacles.find(o => !o.passed && !o.ready);
-  if (!running || !o || o.word !== word) return;
-  o.ready = true;
-  if (!waiting) { o.early = true; pop('✔ ' + word.toUpperCase()); }
+function restart() {
+  if (!micOK) return;
+  try { ears.start(); } catch (e) { setTimeout(restart, 300); }
 }
 
 function startEars() {
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!Speech) { alert('Please open this game in Chrome.'); return false; }
   if (ears) return true;
+
+  let handled = false;
+  micOK = true;
   ears = new Speech();
   ears.lang = 'en-IN';
   ears.continuous = true;
   ears.interimResults = true;
   ears.maxAlternatives = 5;
-  ears.onstart = () => { used = {}; micOK = true; };
+  ears.onstart = () => handled = false;
+
   ears.onresult = e => {
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      $('heard').textContent = 'Mic: ' + e.results[i][0].transcript.slice(-30);
-      const all = [...e.results[i]].map(g => g.transcript.toLowerCase()).join(' ');
-      const found = {
-        come: /\b(come|comes|cum|kam|kum|calm)\b|कम/.test(all),
-        baby: /\b(baby|babe|babies|bebe|bibi)\b|बेबी/.test(all)
-      };
-      used[i] = used[i] || {};
-      for (const word in found)
-        if (found[word] && !used[i][word]) { used[i][word] = true; hear(word); }
-    }
+    if (handled || !running) return;
+    let said = '';
+    for (let i = e.resultIndex; i < e.results.length; i++)
+      for (const guess of e.results[i]) said += ' ' + guess.transcript.toLowerCase();
+    $('heard').textContent = 'Mic: ' + e.results[e.results.length - 1][0].transcript.slice(-30);
+
+    const o = nextBarrier();
+    if (!o || !patterns[o.word].test(said)) return;
+    handled = true;
+    o.ready = true;
+    if (!waiting) { o.early = true; pop('✔ ' + o.word.toUpperCase()); }
+    ears.abort();                    // forget old words
   };
+
   ears.onerror = e => {
-    if (e.error === 'not-allowed') { micOK = false; alert('Please allow the microphone.'); }
+    if (e.error === 'not-allowed') { micOK = false; ears = null; alert('Please allow the microphone.'); }
     if (e.error === 'network') $('heard').textContent = 'Weak internet: voice is paused';
   };
-  ears.onend = () => {
-    used = {};
-    if (micOK) setTimeout(() => { try { ears.start(); } catch (x) {} }, 100);
-    else ears = null;
-  };
+  ears.onend = () => setTimeout(restart, 50);
   ears.start();
   return true;
 }
